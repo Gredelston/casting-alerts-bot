@@ -122,6 +122,11 @@ class Role(enum.StrEnum):
     HOST = "Host"
     STAGE_MANAGER = "Stage Manager"
     GREETER = "Greeter"
+    # These two are assignments on the casting sheet rather than deadlines from
+    # the Alert Configs tab, so they are alerted on by
+    # logic.find_missing_cc_contacts instead of by a CastingRule.
+    HOST_CC_CONTACT = "Host CC Contact"
+    GUEST_CC_CONTACT = "Guest Team CC Contact"
 
 
 @dataclasses.dataclass

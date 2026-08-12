@@ -76,6 +76,7 @@ def main():
     if today.weekday() in ROLE_ALERT_WEEKDAYS or args.force_role_alerts:
         casting_rules = spreadsheet.fetch_casting_rules(sheets_client)
         alerts = logic.find_unfilled_roles(upcoming_shows, casting_rules)
+        alerts += logic.find_missing_cc_contacts(upcoming_shows, today)
         logic.dispatch_alerts(alerts, slack_client)
     else:
         logger.info(

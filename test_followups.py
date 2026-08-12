@@ -54,6 +54,87 @@ class TestFindDueFollowups(unittest.TestCase):
         self.assertEqual([r.kind for r in reminders], [models.FollowUpKind.GUEST_TEAMS])
 
 
+class TestFindMissingCcContacts(unittest.TestCase):
+    TODAY = datetime.date(2026, 7, 1)
+
+    def test_both_contacts_blank_alerts_on_both(self):
+        show = _make_show(
+            date=datetime.date(2026, 7, 8), host_cc_contact="", guest_cc_contact=""
+        )
+        alerts = logic.find_missing_cc_contacts([show], today=self.TODAY)
+        self.assertEqual(
+            [a.role for a in alerts],
+            [models.Role.HOST_CC_CONTACT, models.Role.GUEST_CC_CONTACT],
+        )
+
+    def test_alert_is_addressed_to_the_casting_committee(self):
+        show = _make_show(date=datetime.date(2026, 7, 8), host_cc_contact="")
+        alert = logic.find_missing_cc_contacts([show], today=self.TODAY)[0]
+        self.assertEqual(alert.responsible_party, logic.CASTING_COMMITTEE_CHANNEL)
+        self.assertEqual(alert.deadline, datetime.date(2026, 6, 24))
+
+    def test_assigned_contacts_generate_no_alerts(self):
+        show = _make_show(date=datetime.date(2026, 7, 8))
+        self.assertEqual(logic.find_missing_cc_contacts([show], today=self.TODAY), [])
+
+    def test_whitespace_only_contact_counts_as_missing(self):
+        show = _make_show(date=datetime.date(2026, 7, 8), guest_cc_contact="   ")
+        alerts = logic.find_missing_cc_contacts([show], today=self.TODAY)
+        self.assertEqual([a.role for a in alerts], [models.Role.GUEST_CC_CONTACT])
+
+    def test_show_beyond_the_lead_time_is_not_alerted_yet(self):
+        show = _make_show(
+            date=datetime.date(2026, 7, 16), host_cc_contact="", guest_cc_contact=""
+        )
+        self.assertEqual(logic.find_missing_cc_contacts([show], today=self.TODAY), [])
+
+    def test_show_exactly_at_the_lead_time_is_alerted(self):
+        show = _make_show(
+            date=datetime.date(2026, 7, 15), host_cc_contact="", guest_cc_contact=""
+        )
+        self.assertEqual(
+            len(logic.find_missing_cc_contacts([show], today=self.TODAY)), 2
+        )
+
+    def test_alert_persists_inside_the_followup_window(self):
+        # The follow-up itself is already due, so the gap must still be loud.
+        show = _make_show(
+            date=datetime.date(2026, 7, 3), host_cc_contact="", guest_cc_contact=""
+        )
+        self.assertEqual(
+            len(logic.find_missing_cc_contacts([show], today=self.TODAY)), 2
+        )
+
+    def test_cancelled_show_generates_no_alerts(self):
+        show = _make_show(
+            date=datetime.date(2026, 7, 8),
+            cancelled=True,
+            host_cc_contact="",
+            guest_cc_contact="",
+        )
+        self.assertEqual(logic.find_missing_cc_contacts([show], today=self.TODAY), [])
+
+    def test_alert_message_names_the_missing_role_and_show(self):
+        show = _make_show(date=datetime.date(2026, 7, 8), host_cc_contact="")
+        alerts = logic.find_missing_cc_contacts([show], today=self.TODAY)
+        message = models.format_alerts(alerts)
+        self.assertIn("Host CC Contact", message)
+        self.assertIn("July 08, 2026", message)
+        self.assertIn("June 24, 2026", message)
+
+    def test_cc_contact_rule_does_not_crash_unfilled_role_scan(self):
+        # Nothing should add these to the Alert Configs tab, but a stray row
+        # must not take the whole run down.
+        rule = models.CastingRule(
+            role=models.Role.HOST_CC_CONTACT,
+            venues=[models.Venue.THE_END],
+            responsible_party="#casting-committee",
+            deadline=datetime.timedelta(days=30),
+        )
+        show = _make_show(date=datetime.date(2026, 7, 8), host_cc_contact="")
+        self.assertEqual(logic.find_unfilled_roles([show], [rule]), [])
+
+
 class TestFollowupFormatting(unittest.TestCase):
     def test_host_reminder_without_theme(self):
         reminder = models.FollowUpReminder(

@@ -27,6 +27,11 @@ CASTING_COMMITTEE_CHANNEL = "#casting-committee"
 # How far in advance of a show the follow-up reminders begin.
 FOLLOWUP_LEAD_TIME = datetime.timedelta(days=7)
 
+# How far in advance of a show its CC contacts must be assigned. Deliberately a
+# week earlier than FOLLOWUP_LEAD_TIME, so there is runway to fill the gap
+# before the follow-up reminders are due to go out.
+CC_CONTACT_LEAD_TIME = datetime.timedelta(days=14)
+
 # How far back to search #casting-committee for prior reminders and their
 # acknowledgments. Comfortably covers the reminder window.
 FOLLOWUP_LOOKBACK = datetime.timedelta(days=14)
@@ -76,6 +81,10 @@ def find_unfilled_roles(
                     is_met = bool(show.stage_manager.strip())
                 case models.Role.GREETER:
                     is_met = bool(show.greeter.strip())
+                case _:
+                    # Roles with no casting deadline of their own, such as the
+                    # CC contacts, are alerted on separately.
+                    continue
             if not is_met:
                 alerts.append(
                     models.CastingAlert(
@@ -112,6 +121,48 @@ def dispatch_alerts(
     logger.info("Finished dispatching alerts.")
 
 
+def find_missing_cc_contacts(
+    upcoming_shows: list[models.Show],
+    today: datetime.date,
+) -> list[models.CastingAlert]:
+    """Identify upcoming shows with no CC contact assigned for a follow-up.
+
+    The pre-show follow-up reminders are addressed to the CC contacts named on
+    the casting sheet, so a blank contact silently costs us the reminder
+    altogether. Surfacing it as a missing-role alert keeps the gap visible
+    while there is still time to assign somebody.
+
+    Args:
+        upcoming_shows: A list of future Show objects to evaluate.
+        today: The current date.
+
+    Returns:
+        A list of CastingAlert objects, one per unassigned CC contact.
+    """
+    alerts: list[models.CastingAlert] = []
+    for show in upcoming_shows:
+        if show.cancelled:
+            continue
+        if show.date - today > CC_CONTACT_LEAD_TIME:
+            continue
+        for role, contact in (
+            (models.Role.HOST_CC_CONTACT, show.host_cc_contact),
+            (models.Role.GUEST_CC_CONTACT, show.guest_cc_contact),
+        ):
+            if contact.strip():
+                continue
+            alerts.append(
+                models.CastingAlert(
+                    show=show,
+                    role=role,
+                    responsible_party=CASTING_COMMITTEE_CHANNEL,
+                    deadline=show.date - CC_CONTACT_LEAD_TIME,
+                )
+            )
+    logger.info("Found %d shows missing a CC contact.", len(alerts))
+    return alerts
+
+
 def find_due_followups(
     upcoming_shows: list[models.Show],
     today: datetime.date,
@@ -140,6 +191,8 @@ def find_due_followups(
             (models.FollowUpKind.GUEST_TEAMS, show.guest_cc_contact),
         ):
             if not contact.strip():
+                # There is nobody to address the reminder to. The gap is
+                # reported separately by find_missing_cc_contacts.
                 logger.warning(
                     "Show on %s has no %s CC contact listed; skipping follow-up "
                     "reminder. Please fill it in on the casting spreadsheet.",
