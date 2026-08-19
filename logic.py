@@ -171,7 +171,9 @@ def find_due_followups(
 
     A follow-up is due starting one week before the show. Shows without a
     CC contact listed for a given follow-up are skipped with a warning,
-    since there is nobody to remind.
+    since there is nobody to remind. The guest-team follow-up is likewise
+    skipped when no guest teams are cast, since there is nobody to reach
+    out to.
 
     Args:
         upcoming_shows: A list of future Show objects to evaluate.
@@ -198,6 +200,17 @@ def find_due_followups(
                     "reminder. Please fill it in on the casting spreadsheet.",
                     show.date,
                     kind.value,
+                )
+                continue
+            if kind is models.FollowUpKind.GUEST_TEAMS and not show.guest_teams():
+                # Only house teams and/or unfilled placeholder slots, so there
+                # is no guest to reach out to. The empty slot is reported
+                # separately by the Teams casting rule.
+                logger.warning(
+                    "Show on %s has no guest teams cast (team order: %s); "
+                    "skipping the guest-team follow-up reminder.",
+                    show.date,
+                    show.real_teams(),
                 )
                 continue
             reminders.append(

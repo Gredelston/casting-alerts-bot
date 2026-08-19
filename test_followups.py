@@ -53,6 +53,20 @@ class TestFindDueFollowups(unittest.TestCase):
         reminders = logic.find_due_followups([show], today=datetime.date(2026, 7, 7))
         self.assertEqual([r.kind for r in reminders], [models.FollowUpKind.GUEST_TEAMS])
 
+    def test_no_guest_teams_skips_only_the_guest_followup(self):
+        # Nothing for the guest contact to do when every cast team is ours.
+        show = _make_show(teams=["Hot Plunge", "TFI", "Guest Team (Priority)"])
+        reminders = logic.find_due_followups([show], today=datetime.date(2026, 7, 7))
+        self.assertEqual([r.kind for r in reminders], [models.FollowUpKind.HOST])
+
+    def test_house_teams_alongside_a_guest_still_generate_the_followup(self):
+        show = _make_show(teams=["Hot Plunge", "TFI", "Basement Doctors"])
+        reminders = logic.find_due_followups([show], today=datetime.date(2026, 7, 7))
+        self.assertEqual(
+            [r.kind for r in reminders],
+            [models.FollowUpKind.HOST, models.FollowUpKind.GUEST_TEAMS],
+        )
+
 
 class TestFindMissingCcContacts(unittest.TestCase):
     TODAY = datetime.date(2026, 7, 1)
@@ -189,6 +203,20 @@ class TestFollowupFormatting(unittest.TestCase):
         result = models.format_followup_reminder(reminder, "<@U456>")
         self.assertIn("Improvarama", result)
         self.assertIn("the Louisville Underground", result)
+
+    def test_guest_teams_reminder_omits_house_teams(self):
+        # Regression: the reminder used to list every cast team, so house
+        # teams got described to the contact as guest teams to reach out to.
+        reminder = models.FollowUpReminder(
+            show=_make_show(
+                teams=["Hot Plunge", "Life's a Bit", "Basement Doctors"],
+            ),
+            kind=models.FollowUpKind.GUEST_TEAMS,
+            contact="Steve",
+        )
+        result = models.format_followup_reminder(reminder, "<@U456>")
+        self.assertIn("guest teams (Life's a Bit, Basement Doctors)", result)
+        self.assertNotIn("Hot Plunge", result)
 
 
 class TestDispatchFollowups(unittest.TestCase):

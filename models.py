@@ -43,6 +43,68 @@ def is_placeholder_team(team: str) -> bool:
     return _TEAM_PLACEHOLDER_RE.fullmatch(base) is not None
 
 
+# Apostrophes sit inside a word, so they are deleted outright: that way
+# "Greg's Team", "Greg’s Team" and "Gregs Team" all compare equal. Any other
+# punctuation separates words and becomes a space, which also absorbs the
+# stray "?" in sheet entries like "Hot Plunge?".
+_TEAM_NAME_APOSTROPHE_RE = re.compile(r"['‘’]")
+_TEAM_NAME_PUNCTUATION_RE = re.compile(r"[^a-z0-9 ]")
+
+
+def _normalize_team_name(team: str) -> str:
+    """Reduce a team name to a form suitable for comparing names.
+
+    Parenthetical qualifiers are dropped, so "Trust Fall Incident (fka Only
+    Ankles)" compares equal to "Trust Fall Incident". Case, punctuation, and
+    extra whitespace are all folded away.
+
+    Args:
+        team: A team name, typically one line of a Team Order cell.
+
+    Returns:
+        The normalized name, e.g. "gregs team" for "Greg's Team".
+    """
+    base = re.sub(r"\([^)]*\)", " ", team).casefold()
+    base = _TEAM_NAME_APOSTROPHE_RE.sub("", base)
+    base = _TEAM_NAME_PUNCTUATION_RE.sub(" ", base)
+    return " ".join(base.split())
+
+
+# Improv Boulder's own house teams, mapped to the spellings and former names
+# the casting sheet has actually used for them. House teams share the Team
+# Order cell with booked guest teams, but the Guest Team CC Contact only ever
+# reaches out to the guests, so these must be filtered out of that reminder.
+#
+# "Only Ankles" is Trust Fall Incident's former name and still appears on its
+# own in older rows; "Greg's Team" is the working name for Shoulder Season and
+# is what currently appears on the sheet. Names are matched after
+# normalization, so casing, punctuation, and "(fka ...)" notes don't matter.
+HOUSE_TEAM_ALIASES = {
+    "Hot Plunge": ["Hot Plunge"],
+    "Trust Fall Incident": ["Trust Fall Incident", "TFI", "Only Ankles"],
+    "Shoulder Season": ["Shoulder Season", "Greg's Team"],
+}
+
+_HOUSE_TEAM_NAMES = {
+    _normalize_team_name(alias)
+    for aliases in HOUSE_TEAM_ALIASES.values()
+    for alias in aliases
+}
+
+
+def is_house_team(team: str) -> bool:
+    """Check whether a Team Order entry names one of our own house teams.
+
+    Args:
+        team: One line from the spreadsheet's Team Order cell.
+
+    Returns:
+        True if the entry names an Improv Boulder house team (under any of
+        the aliases in HOUSE_TEAM_ALIASES), False otherwise.
+    """
+    return _normalize_team_name(team) in _HOUSE_TEAM_NAMES
+
+
 class Venue(enum.StrEnum):
     """Venues where improv shows are performed."""
 
@@ -64,7 +126,8 @@ class Show:
         greeter: The assigned greeter/door person.
         teams: The Team Order cell's lines, which may mix real team names
             with placeholder labels like "Guest Team (Priority)"; use
-            real_teams() for just the booked teams.
+            real_teams() for just the booked teams, or guest_teams() to
+            further exclude our own house teams.
         theme: The show's theme, if any.
         host_cc_contact: The casting committee member responsible for
             following up with the host before the show.
@@ -102,6 +165,19 @@ class Show:
             The stripped names of the real teams scheduled to perform.
         """
         return [t.strip() for t in self.teams if not is_placeholder_team(t)]
+
+    def guest_teams(self) -> list[str]:
+        """Return the booked teams that are visiting rather than our own.
+
+        The Team Order cell mixes our house teams in with the guest teams, but
+        the Guest Team CC Contact only follows up with the guests, so house
+        teams must not be listed as ones to reach out to.
+
+        Returns:
+            The stripped names of the real, non-house teams scheduled to
+            perform.
+        """
+        return [t for t in self.real_teams() if not is_house_team(t)]
 
 
 SHOW_BRANDS = {
@@ -298,8 +374,8 @@ def format_guest_teams_followup_reminder(
     brand = _show_brand(show)
     where = _venue_directions(show)
     formatted_date = show.date.strftime("%A, %B %-d")
-    teams = show.real_teams()
-    teams_text = ", ".join(teams) if teams else "(no teams listed yet)"
+    teams = show.guest_teams()
+    teams_text = ", ".join(teams) if teams else "(no guest teams cast yet)"
 
     todo_lines = [
         "• Confirm they're ready for the show",
