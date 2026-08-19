@@ -87,6 +87,12 @@ class TestModels(unittest.TestCase):
             "Greg's Team",
             "Greg’s Team",  # curly apostrophe
             "Gregs Team",
+            # Disbanded house teams, and the spellings the sheet used for them.
+            "Welcome to the Dojo",
+            "Dojo",
+            "Yoko Chronos",
+            "High Brow Fartz",
+            "Highbrow Fartz",
         ]
         for name in house_teams:
             with self.subTest(name=name):
@@ -97,8 +103,7 @@ class TestModels(unittest.TestCase):
             "Basement Doctors",
             "Mouse Couch",
             "Hot Nap",
-            "Welcome to the Dojo",
-            "High Brow Fartz",
+            "Vision Board",
             "Hot Plunge Revival",  # A distinct name that merely starts the same
         ]
         for name in guest_teams:

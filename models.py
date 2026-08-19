@@ -75,19 +75,33 @@ def _normalize_team_name(team: str) -> str:
 # Order cell with booked guest teams, but the Guest Team CC Contact only ever
 # reaches out to the guests, so these must be filtered out of that reminder.
 #
-# "Only Ankles" is Trust Fall Incident's former name and still appears on its
-# own in older rows; "Greg's Team" is the working name for Shoulder Season and
-# is what currently appears on the sheet. Names are matched after
-# normalization, so casing, punctuation, and "(fka ...)" notes don't matter.
+# "Only Ankles" is Trust Fall Incident's former name; the team has not gone by
+# it in a long time, but it appears on its own in older rows. "Greg's Team" is
+# the working name for Shoulder Season and is what currently appears on the
+# sheet. Names are matched after normalization, so casing, punctuation, and
+# "(fka ...)" notes don't matter.
 HOUSE_TEAM_ALIASES = {
     "Hot Plunge": ["Hot Plunge"],
     "Trust Fall Incident": ["Trust Fall Incident", "TFI", "Only Ankles"],
     "Shoulder Season": ["Shoulder Season", "Greg's Team"],
 }
 
+# House teams that have since disbanded. They appear only on past shows, which
+# the bot never reads, so listing them changes no behavior today. They are kept
+# because they were ours: a rescheduled or backfilled row must not resurrect
+# the bug, and the older sheet entries stay decipherable to whoever reads this
+# next. "Welcome to the Dojo" was previously named "Yoko Chronos".
+FORMER_HOUSE_TEAM_ALIASES = {
+    "Welcome to the Dojo": ["Welcome to the Dojo", "Dojo", "Yoko Chronos"],
+    "High Brow Fartz": ["High Brow Fartz", "Highbrow Fartz"],
+}
+
 _HOUSE_TEAM_NAMES = {
     _normalize_team_name(alias)
-    for aliases in HOUSE_TEAM_ALIASES.values()
+    for aliases in (
+        *HOUSE_TEAM_ALIASES.values(),
+        *FORMER_HOUSE_TEAM_ALIASES.values(),
+    )
     for alias in aliases
 }
 
