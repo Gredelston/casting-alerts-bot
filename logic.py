@@ -113,10 +113,17 @@ def dispatch_alerts(
         alerts_by_party[alert.responsible_party].append(alert)
 
     for responsible_party, party_alerts in alerts_by_party.items():
+        # Only channel messages are tagged: the metadata exists so the cleanup
+        # pass can recognize the message later, and the bot can only read back
+        # the history of a channel, not of a DM.
+        metadata = None
+        if responsible_party.startswith("#"):
+            metadata = models.casting_alert_metadata(party_alerts)
         # post_message automatically handles routing "#channels" vs "Real Names"
         slack_client.post_message(
             conversation_id=responsible_party,
             message=models.format_alerts(party_alerts),
+            metadata=metadata,
         )
     logger.info("Finished dispatching alerts.")
 
@@ -275,6 +282,53 @@ def _contact_mention(contact: str, slack_client: slack.SlackClient) -> str:
     return f"*{full_name}*"
 
 
+def _read_committee_channel(
+    slack_client: slack.SlackClient,
+) -> tuple[str, list[dict]] | None:
+    """Resolve #casting-committee and read its recent history.
+
+    Args:
+        slack_client: An initialized SlackClient for channel operations.
+
+    Returns:
+        A (channel_id, messages) pair, or None if the channel or the scopes
+        needed to read it are unavailable. Neither the reminders nor the
+        cleanup pass are worth failing the whole job over, so that case is
+        logged and left to the caller to skip.
+    """
+    now = datetime.datetime.now(LOCAL_TIMEZONE)
+    try:
+        channel_id = slack_client.get_channel_id_by_name(CASTING_COMMITTEE_CHANNEL)
+        slack_client.join_channel(channel_id)
+        messages = slack_client.fetch_channel_messages(
+            channel_id, oldest=(now - FOLLOWUP_LOOKBACK).timestamp()
+        )
+    except slack_sdk.errors.SlackApiError as e:
+        if e.response["error"] == "missing_scope":
+            logger.error(
+                "Slack token is missing scopes needed to read %s "
+                "(channels:read, channels:history, channels:join; plus "
+                "groups:read and groups:history if the channel is private). "
+                "Please add them to the Slack app and reinstall it. Skipping "
+                "follow-ups and message cleanup. Error: %s",
+                CASTING_COMMITTEE_CHANNEL,
+                e,
+            )
+            return None
+        raise
+    except ValueError as e:
+        logger.error(
+            "Could not find the %s channel; skipping follow-up reminders and "
+            "message cleanup. If the channel is private, the bot must be "
+            "invited to it and the Slack token needs the groups:read and "
+            "groups:history scopes. Error: %s",
+            CASTING_COMMITTEE_CHANNEL,
+            e,
+        )
+        return None
+    return channel_id, messages
+
+
 def dispatch_followups(
     reminders: list[models.FollowUpReminder],
     slack_client: slack.SlackClient,
@@ -294,35 +348,11 @@ def dispatch_followups(
         logger.info("No follow-up reminders to dispatch.")
         return
 
-    now = datetime.datetime.now(LOCAL_TIMEZONE)
-    try:
-        channel_id = slack_client.get_channel_id_by_name(CASTING_COMMITTEE_CHANNEL)
-        slack_client.join_channel(channel_id)
-        messages = slack_client.fetch_channel_messages(
-            channel_id, oldest=(now - FOLLOWUP_LOOKBACK).timestamp()
-        )
-    except slack_sdk.errors.SlackApiError as e:
-        if e.response["error"] == "missing_scope":
-            logger.error(
-                "Slack token is missing scopes needed for follow-up reminders "
-                "(channels:read, channels:history, channels:join; plus "
-                "groups:read and groups:history if the channel is private). "
-                "Please add them to the Slack app and reinstall it. Skipping "
-                "follow-ups. Error: %s",
-                e,
-            )
-            return
-        raise
-    except ValueError as e:
-        logger.error(
-            "Could not find the %s channel; skipping follow-up reminders. If "
-            "the channel is private, the bot must be invited to it and the "
-            "Slack token needs the groups:read and groups:history scopes. "
-            "Error: %s",
-            CASTING_COMMITTEE_CHANNEL,
-            e,
-        )
+    channel = _read_committee_channel(slack_client)
+    if channel is None:
         return
+    channel_id, messages = channel
+    now = datetime.datetime.now(LOCAL_TIMEZONE)
 
     acknowledged: set[tuple[str, str]] = set()
     posted_today: set[tuple[str, str]] = set()
@@ -353,3 +383,206 @@ def dispatch_followups(
             metadata=models.followup_metadata(reminder),
         )
     logger.info("Finished dispatching follow-up reminders.")
+
+
+def _format_show_date(iso_date: str) -> str:
+    """Render an ISO show date from message metadata for human prose.
+
+    Args:
+        iso_date: A show date as stored in message metadata, e.g. "2026-08-22".
+
+    Returns:
+        The date as e.g. "Aug 22", or the raw string if it cannot be parsed.
+    """
+    try:
+        return datetime.date.fromisoformat(iso_date).strftime("%b %-d")
+    except ValueError:
+        return iso_date
+
+
+def _show_date_is_past(iso_date: str, today: datetime.date) -> bool:
+    """Check whether an ISO show date from metadata is before today.
+
+    Args:
+        iso_date: A show date as stored in message metadata.
+        today: The current date.
+
+    Returns:
+        True if the date parses and is in the past. An unparseable date is
+        treated as not past, so a message is never tidied up on a guess.
+    """
+    try:
+        return datetime.date.fromisoformat(iso_date) < today
+    except ValueError:
+        return False
+
+
+def _followup_summary(show_date: str, kind: str) -> str:
+    """Describe a follow-up reminder in one phrase, for its tombstone text.
+
+    Args:
+        show_date: The show's ISO date, from the message's metadata.
+        kind: The FollowUpKind value, from the message's metadata.
+
+    Returns:
+        A phrase such as "Host follow-up reminder for the Aug 22 show".
+    """
+    try:
+        label = models.FOLLOWUP_LABELS[models.FollowUpKind(kind)]
+    except ValueError:
+        # Metadata written by an older (or newer) version of the bot.
+        label = kind
+    return f"{label} follow-up reminder for the {_format_show_date(show_date)} show"
+
+
+def _alert_show_dates(message: dict) -> list[str] | None:
+    """Extract the show dates a casting-alert message covers.
+
+    Args:
+        message: A Slack message dictionary from conversations.history.
+
+    Returns:
+        The ISO show dates the alert covers if the message is one of our
+        casting alerts, otherwise None. The list may be empty if the alert
+        predates this metadata.
+    """
+    metadata = message.get("metadata") or {}
+    if metadata.get("event_type") != models.CASTING_ALERT_EVENT_TYPE:
+        return None
+    payload = metadata.get("event_payload") or {}
+    return [d for d in (payload.get("show_dates") or "").split(",") if d]
+
+
+def _stale_followups(
+    messages: list[dict], today: datetime.date
+) -> list[tuple[dict, str]]:
+    """Pick out the follow-up reminders that no longer need to be read.
+
+    A reminder is worth keeping in full only while it is the live ask: the
+    most recent reminder for its (show, kind), not yet acknowledged, for a
+    show that has not happened yet. Everything else is the daily repeat that
+    crowds the channel.
+
+    Args:
+        messages: Recent messages from #casting-committee.
+        today: The current date.
+
+    Returns:
+        A list of (message, replacement text) pairs.
+    """
+    groups: dict[tuple[str, str], list[dict]] = collections.defaultdict(list)
+    for message in messages:
+        key = _followup_key(message)
+        if key is not None:
+            groups[key].append(message)
+
+    stale: list[tuple[dict, str]] = []
+    for (show_date, kind), group in groups.items():
+        group.sort(key=lambda m: float(m["ts"]))
+        # An acknowledgment applies to the follow-up, not to the one message
+        # it happened to land on, so any :+1: in the group retires all of them.
+        acknowledged = any(_is_acknowledged(m) for m in group)
+        for index, message in enumerate(group):
+            if _show_date_is_past(show_date, today):
+                reason = "that show has already happened"
+            elif acknowledged:
+                reason = "this follow-up is done"
+            elif index < len(group) - 1:
+                reason = "superseded by a newer reminder"
+            else:
+                # The live ask. Leave it alone.
+                continue
+            stale.append(
+                (
+                    message,
+                    models.format_tombstone(_followup_summary(show_date, kind), reason),
+                )
+            )
+    return stale
+
+
+def _stale_alerts(messages: list[dict], today: datetime.date) -> list[tuple[dict, str]]:
+    """Pick out the casting alerts that no longer describe anything actionable.
+
+    Each alert message restates every gap the bot knows about, so an earlier
+    one is fully replaced by a later one. The most recent alert stays until
+    every show it names has come and gone.
+
+    Args:
+        messages: Recent messages from #casting-committee.
+        today: The current date.
+
+    Returns:
+        A list of (message, replacement text) pairs.
+    """
+    alerts = [
+        (m, dates) for m in messages if (dates := _alert_show_dates(m)) is not None
+    ]
+    alerts.sort(key=lambda pair: float(pair[0]["ts"]))
+
+    stale: list[tuple[dict, str]] = []
+    for index, (message, show_dates) in enumerate(alerts):
+        if index < len(alerts) - 1:
+            reason = "replaced by a newer alert"
+        elif show_dates and all(
+            _show_date_is_past(show_date, today) for show_date in show_dates
+        ):
+            reason = "those shows have already happened"
+        else:
+            # Still the current picture of what needs casting.
+            continue
+        summary = "Casting alert"
+        if show_dates:
+            summary += " for the " + ", ".join(map(_format_show_date, show_dates))
+            summary += " show" if len(show_dates) == 1 else " shows"
+        stale.append((message, models.format_tombstone(summary, reason)))
+    return stale
+
+
+def cleanup_stale_messages(
+    slack_client: slack.SlackClient, today: datetime.date
+) -> None:
+    """Replace the bot's outdated #casting-committee messages with placeholders.
+
+    Reminders repeat daily and alerts repeat twice a week, so the channel
+    fills up with long messages that no longer ask for anything. Each spent
+    one is edited down to a single line saying what it was and why it went
+    away.
+
+    They are edited rather than deleted on purpose. An edit keeps the message
+    metadata and the :+1: reactions that dispatch_followups reads to decide
+    whether a reminder still needs repeating, and it leaves any replies people
+    made in the message's thread where they are; deleting the message would
+    take both with it.
+
+    Args:
+        slack_client: An initialized SlackClient for channel operations.
+        today: The current date.
+    """
+    channel = _read_committee_channel(slack_client)
+    if channel is None:
+        return
+    channel_id, messages = channel
+
+    tidied = 0
+    for message, replacement in _stale_followups(messages, today) + _stale_alerts(
+        messages, today
+    ):
+        if message.get("text", "").startswith(models.TOMBSTONE_PREFIX):
+            # Already tidied up on an earlier run.
+            continue
+        try:
+            slack_client.update_message(
+                channel_id=channel_id,
+                timestamp=message["ts"],
+                message=replacement,
+                metadata=message.get("metadata"),
+            )
+        except slack_sdk.errors.SlackApiError as e:
+            # Tidying is cosmetic; never fail the run over it.
+            logger.warning("Could not tidy up message %s: %s", message["ts"], e)
+            continue
+        tidied += 1
+    logger.info(
+        "Tidied up %d outdated messages in %s.", tidied, CASTING_COMMITTEE_CHANNEL
+    )

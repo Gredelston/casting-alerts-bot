@@ -141,14 +141,19 @@ class TestAlerts(unittest.TestCase):
 
         self.assertEqual(slack_client.post_message.call_count, 2)
 
-        # Verify U123 got a combined message
+        # Verify U123 got a combined message. DMs carry no metadata: it exists
+        # for the channel cleanup pass, which cannot read DM history anyway.
         slack_client.post_message.assert_any_call(
-            conversation_id="U123", message=models.format_alerts([alert1, alert2])
+            conversation_id="U123",
+            message=models.format_alerts([alert1, alert2]),
+            metadata=None,
         )
 
         # Verify U456 got a single message
         slack_client.post_message.assert_any_call(
-            conversation_id="U456", message=models.format_alerts([alert3])
+            conversation_id="U456",
+            message=models.format_alerts([alert3]),
+            metadata=None,
         )
 
 

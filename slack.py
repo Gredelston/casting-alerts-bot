@@ -17,6 +17,7 @@ from typing import Any
 
 import slack_sdk
 import slack_sdk.errors
+import slack_sdk.http_retry.builtin_handlers
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,14 @@ class SlackClient:
         # Technically the token param is optional, but passing it explicitly
         # makes errors more obvious.
         self._client = slack_sdk.WebClient(token=self._get_token())
+        # The daily cleanup pass can rewrite a couple of weeks' worth of stale
+        # messages in one go, which is enough to trip Slack's rate limit. Wait
+        # out a 429 rather than dropping the rest of the sweep.
+        self._client.retry_handlers.append(
+            slack_sdk.http_retry.builtin_handlers.RateLimitErrorRetryHandler(
+                max_retry_count=2
+            )
+        )
         self._dry_run = dry_run
 
     @staticmethod
@@ -224,6 +233,38 @@ class SlackClient:
             cursor = response["response_metadata"]["next_cursor"]
         logger.debug("Fetched %d messages from channel %s.", len(messages), channel_id)
         return messages
+
+    def update_message(
+        self,
+        channel_id: str,
+        timestamp: str,
+        message: str,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        """Rewrite the text of a message the bot posted earlier.
+
+        Used to replace outdated alerts and reminders with a short placeholder
+        instead of deleting them: an edit keeps the message's metadata and its
+        :+1: reactions, both of which later runs rely on, and it leaves any
+        human replies in the message's thread intact.
+
+        Args:
+            channel_id: The ID of the channel holding the message.
+            timestamp: The "ts" of the message to rewrite.
+            message: The exact text to replace the message body with.
+            metadata: Slack message metadata to keep on the message. Pass the
+                message's existing metadata; omitting it drops the metadata,
+                which would make the bot forget its own message.
+        """
+        if self._dry_run:
+            logger.info("Skipping Slack message edit for dry run.")
+            logger.info(f"Target message: {channel_id} @ {timestamp}")
+            logger.info(f"New message: '''{message}'''")
+            return
+        self._client.chat_update(
+            channel=channel_id, ts=timestamp, text=message, metadata=metadata
+        )
+        logger.info(f"Edited message {channel_id} @ {timestamp}: '''{message}'''")
 
     def post_message(
         self,

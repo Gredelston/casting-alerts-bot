@@ -87,6 +87,9 @@ def main():
     reminders = logic.find_due_followups(upcoming_shows, today)
     logic.dispatch_followups(reminders, slack_client)
 
+    # Runs last, so today's fresh reminders are what survive the sweep.
+    logic.cleanup_stale_messages(slack_client, today)
+
     logger.info("Job completed successfully.")
 
 

@@ -266,6 +266,14 @@ class FollowUpKind(enum.StrEnum):
     GUEST_TEAMS = "guest_teams"
 
 
+# How each follow-up kind is described in prose, e.g. when a spent reminder is
+# tidied up and replaced by a one-line placeholder.
+FOLLOWUP_LABELS = {
+    FollowUpKind.HOST: "Host",
+    FollowUpKind.GUEST_TEAMS: "Guest-team",
+}
+
+
 @dataclasses.dataclass
 class FollowUpReminder:
     """A reminder for a casting committee member to follow up before a show.
@@ -304,6 +312,56 @@ def followup_metadata(reminder: FollowUpReminder) -> dict:
             "kind": reminder.kind.value,
         },
     }
+
+
+# Identifies this bot's casting-alert messages in Slack message metadata. Only
+# the ones posted to a channel are tagged; alerts sent as DMs are never tidied
+# up, since reading a DM's history would need scopes the bot does not have.
+CASTING_ALERT_EVENT_TYPE = "casting_alert"
+
+
+def casting_alert_metadata(alerts: list[CastingAlert]) -> dict:
+    """Build the Slack message metadata that identifies a casting alert.
+
+    Args:
+        alerts: The alerts combined into the message being posted.
+
+    Returns:
+        A metadata dict suitable for chat.postMessage, recording which shows
+        the alert covers so a later run can tell when it has gone stale.
+    """
+    return {
+        "event_type": CASTING_ALERT_EVENT_TYPE,
+        "event_payload": {
+            "show_dates": ",".join(
+                sorted({alert.show.date.isoformat() for alert in alerts})
+            ),
+        },
+    }
+
+
+# Marks the short placeholder text left behind when the bot tidies up one of
+# its own outdated messages. Later runs use it to recognize a message they
+# have already tidied, so it is not rewritten every day.
+TOMBSTONE_PREFIX = "🧹"
+
+
+def format_tombstone(summary: str, reason: str) -> str:
+    """Write the placeholder text that replaces an outdated bot message.
+
+    The message itself is edited rather than deleted, so this text has to
+    stand alone for anyone scrolling back: it says what used to be here and
+    why it is gone.
+
+    Args:
+        summary: What the original message was, e.g. "Host follow-up reminder
+            for the Aug 22 show".
+        reason: Why it is no longer relevant, e.g. "that show has passed".
+
+    Returns:
+        The one-line replacement text.
+    """
+    return f"{TOMBSTONE_PREFIX} _{summary} — {reason}._"
 
 
 def _followup_footer() -> str:

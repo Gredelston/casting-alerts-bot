@@ -341,6 +341,217 @@ class TestDispatchFollowups(unittest.TestCase):
         )
 
 
+class TestCleanupStaleMessages(unittest.TestCase):
+    """The daily sweep that keeps #casting-committee readable."""
+
+    TODAY = datetime.date(2026, 7, 1)
+
+    def setUp(self):
+        self.show = _make_show(date=datetime.date(2026, 7, 8))
+        self.host_reminder = models.FollowUpReminder(
+            show=self.show, kind=models.FollowUpKind.HOST, contact="Cody"
+        )
+        self.slack_client = MagicMock()
+        self.slack_client.get_channel_id_by_name.return_value = "C123"
+
+    def _reminder_message(self, reminder, ts, reactions=None, text="the reminder"):
+        message = {
+            "ts": ts,
+            "text": text,
+            "metadata": models.followup_metadata(reminder),
+        }
+        if reactions:
+            message["reactions"] = reactions
+        return message
+
+    def _alert_message(self, show_dates, ts, text="the alert"):
+        return {
+            "ts": ts,
+            "text": text,
+            "metadata": {
+                "event_type": models.CASTING_ALERT_EVENT_TYPE,
+                "event_payload": {"show_dates": ",".join(show_dates)},
+            },
+        }
+
+    def _cleanup(self, messages, today=None):
+        self.slack_client.fetch_channel_messages.return_value = messages
+        logic.cleanup_stale_messages(self.slack_client, today or self.TODAY)
+        return self.slack_client.update_message.call_args_list
+
+    def test_newest_unacknowledged_reminder_is_left_alone(self):
+        calls = self._cleanup([self._reminder_message(self.host_reminder, "1000.0")])
+        self.assertEqual(calls, [])
+
+    def test_older_repeat_is_replaced_and_newest_kept(self):
+        calls = self._cleanup(
+            [
+                self._reminder_message(self.host_reminder, "1000.0"),
+                self._reminder_message(self.host_reminder, "2000.0"),
+            ]
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].kwargs["timestamp"], "1000.0")
+        self.assertIn("superseded", calls[0].kwargs["message"])
+
+    def test_acknowledged_followup_retires_the_whole_group(self):
+        # The :+1: lands on whichever repeat the contact happened to see, so
+        # it retires the newest reminder too, not just the one it is on.
+        calls = self._cleanup(
+            [
+                self._reminder_message(
+                    self.host_reminder,
+                    "1000.0",
+                    reactions=[{"name": "+1", "users": ["U9"], "count": 1}],
+                ),
+                self._reminder_message(self.host_reminder, "2000.0"),
+            ]
+        )
+        self.assertEqual(
+            sorted(c.kwargs["timestamp"] for c in calls), ["1000.0", "2000.0"]
+        )
+        self.assertIn("done", calls[0].kwargs["message"])
+
+    def test_past_show_reminder_is_replaced(self):
+        calls = self._cleanup(
+            [self._reminder_message(self.host_reminder, "1000.0")],
+            today=datetime.date(2026, 7, 9),
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertIn("already happened", calls[0].kwargs["message"])
+
+    def test_replacement_names_the_show_and_the_kind(self):
+        calls = self._cleanup(
+            [
+                self._reminder_message(self.host_reminder, "1000.0"),
+                self._reminder_message(self.host_reminder, "2000.0"),
+            ]
+        )
+        message = calls[0].kwargs["message"]
+        self.assertIn("Host follow-up reminder", message)
+        self.assertIn("Jul 8", message)
+
+    def test_metadata_is_preserved_so_the_bot_still_knows_its_own_message(self):
+        # The edit must not cost the bot the metadata it uses to find prior
+        # reminders, or it would start nagging about acknowledged follow-ups.
+        calls = self._cleanup(
+            [
+                self._reminder_message(self.host_reminder, "1000.0"),
+                self._reminder_message(self.host_reminder, "2000.0"),
+            ]
+        )
+        self.assertEqual(
+            calls[0].kwargs["metadata"], models.followup_metadata(self.host_reminder)
+        )
+
+    def test_already_tidied_message_is_not_edited_again(self):
+        tombstone = models.format_tombstone("Whatever", "some reason")
+        calls = self._cleanup(
+            [
+                self._reminder_message(self.host_reminder, "1000.0", text=tombstone),
+                self._reminder_message(self.host_reminder, "2000.0"),
+            ]
+        )
+        self.assertEqual(calls, [])
+
+    def test_messages_from_humans_are_untouched(self):
+        calls = self._cleanup(
+            [
+                {"ts": "1000.0", "text": "hey has anyone seen my keys"},
+                {"ts": "2000.0", "text": "in the green room", "metadata": {}},
+            ]
+        )
+        self.assertEqual(calls, [])
+
+    def test_superseded_casting_alert_is_replaced(self):
+        calls = self._cleanup(
+            [
+                self._alert_message(["2026-07-08"], "1000.0"),
+                self._alert_message(["2026-07-08", "2026-07-15"], "2000.0"),
+            ]
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].kwargs["timestamp"], "1000.0")
+        self.assertIn("replaced by a newer alert", calls[0].kwargs["message"])
+
+    def test_latest_casting_alert_survives_until_its_shows_pass(self):
+        messages = [self._alert_message(["2026-07-08"], "1000.0")]
+        self.assertEqual(self._cleanup(messages), [])
+
+    def test_casting_alert_for_past_shows_only_is_replaced(self):
+        calls = self._cleanup(
+            [self._alert_message(["2026-06-24", "2026-06-30"], "1000.0")]
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertIn("Jun 24, Jun 30 shows", calls[0].kwargs["message"])
+
+    def test_casting_alert_with_one_upcoming_show_survives(self):
+        messages = [self._alert_message(["2026-06-24", "2026-07-08"], "1000.0")]
+        self.assertEqual(self._cleanup(messages), [])
+
+    def test_failed_edit_does_not_stop_the_sweep(self):
+        response = MagicMock()
+        response.__getitem__.side_effect = {"error": "message_not_found"}.__getitem__
+        self.slack_client.update_message.side_effect = [
+            slack_sdk.errors.SlackApiError("nope", response),
+            None,
+        ]
+        calls = self._cleanup(
+            [
+                self._reminder_message(self.host_reminder, "1000.0"),
+                self._reminder_message(self.host_reminder, "2000.0"),
+                self._alert_message(["2026-06-24"], "3000.0"),
+            ]
+        )
+        self.assertEqual(len(calls), 2)
+
+    def test_missing_scope_is_nonfatal(self):
+        response = MagicMock()
+        response.__getitem__.side_effect = {"error": "missing_scope"}.__getitem__
+        self.slack_client.get_channel_id_by_name.side_effect = (
+            slack_sdk.errors.SlackApiError("missing_scope", response)
+        )
+        logic.cleanup_stale_messages(self.slack_client, self.TODAY)
+        self.slack_client.update_message.assert_not_called()
+
+    def test_channel_not_found_is_nonfatal(self):
+        self.slack_client.get_channel_id_by_name.side_effect = ValueError("nope")
+        logic.cleanup_stale_messages(self.slack_client, self.TODAY)
+        self.slack_client.update_message.assert_not_called()
+
+    def test_tidied_reminder_still_counts_as_acknowledged(self):
+        # The reason these are edited rather than deleted: dispatch_followups
+        # reads the reaction off the tidied message and stays quiet.
+        acked = self._reminder_message(
+            self.host_reminder,
+            "1000.0",
+            reactions=[{"name": "+1", "users": ["U9"], "count": 1}],
+            text=models.format_tombstone("Host follow-up reminder", "done"),
+        )
+        self.slack_client.fetch_channel_messages.return_value = [acked]
+        logic.dispatch_followups([self.host_reminder], self.slack_client)
+        self.slack_client.post_message.assert_not_called()
+
+
+class TestChannelAlertMetadata(unittest.TestCase):
+    def test_channel_alert_is_tagged_for_later_cleanup(self):
+        alert = models.CastingAlert(
+            show=_make_show(date=datetime.date(2026, 7, 8), host_cc_contact=""),
+            role=models.Role.HOST_CC_CONTACT,
+            responsible_party=logic.CASTING_COMMITTEE_CHANNEL,
+            deadline=datetime.date(2026, 6, 24),
+        )
+        slack_client = MagicMock()
+        logic.dispatch_alerts([alert], slack_client)
+        _, kwargs = slack_client.post_message.call_args
+        self.assertEqual(
+            kwargs["metadata"]["event_type"], models.CASTING_ALERT_EVENT_TYPE
+        )
+        self.assertEqual(
+            kwargs["metadata"]["event_payload"]["show_dates"], "2026-07-08"
+        )
+
+
 class TestParseShowsNewColumns(unittest.TestCase):
     HEADER = [
         "Date",
