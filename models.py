@@ -76,14 +76,14 @@ def _normalize_team_name(team: str) -> str:
 # reaches out to the guests, so these must be filtered out of that reminder.
 #
 # "Only Ankles" is Trust Fall Incident's former name; the team has not gone by
-# it in a long time, but it appears on its own in older rows. "Greg's Team" is
-# the working name for Shoulder Season and is what currently appears on the
-# sheet. Names are matched after normalization, so casing, punctuation, and
-# "(fka ...)" notes don't matter.
+# it in a long time, but it appears on its own in older rows. Budget Cuts was
+# renamed from "Shoulder Season" (Oct 2026), whose working name "Greg's Team"
+# is still on the sheet; all three are the same team. Names are matched after
+# normalization, so casing, punctuation, and "(fka ...)" notes don't matter.
 HOUSE_TEAM_ALIASES = {
     "Hot Plunge": ["Hot Plunge"],
     "Trust Fall Incident": ["Trust Fall Incident", "TFI", "Only Ankles"],
-    "Shoulder Season": ["Shoulder Season", "Greg's Team"],
+    "Budget Cuts": ["Budget Cuts", "Shoulder Season", "Greg's Team"],
 }
 
 # House teams that have since disbanded. They appear only on past shows, which

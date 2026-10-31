@@ -83,6 +83,9 @@ class TestModels(unittest.TestCase):
             "Trust Fall Incident (fka Only Ankles)",
             "TFI",
             "Only Ankles",
+            "Budget Cuts",
+            "budget cuts",
+            "Budget Cuts (fka Shoulder Season)",
             "Shoulder Season",
             "Greg's Team",
             "Greg’s Team",  # curly apostrophe
