@@ -40,7 +40,7 @@ FOLLOWUP_LOOKBACK = datetime.timedelta(days=14)
 # contacts' full names on Slack.
 CC_CONTACT_FULL_NAMES = {
     "cody": "Cody Esser",
-    "steve": "Steve Merrick",
+    "chris": "Chris Anderson",
     "greg": "Greg Edelston",
 }
 

@@ -90,6 +90,8 @@ class TestModels(unittest.TestCase):
             "Greg's Team",
             "Greg’s Team",  # curly apostrophe
             "Gregs Team",
+            "Short Shorts",
+            "short shorts",
             # Disbanded house teams, and the spellings the sheet used for them.
             "Welcome to the Dojo",
             "Dojo",

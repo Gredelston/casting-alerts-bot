@@ -84,6 +84,7 @@ HOUSE_TEAM_ALIASES = {
     "Hot Plunge": ["Hot Plunge"],
     "Trust Fall Incident": ["Trust Fall Incident", "TFI", "Only Ankles"],
     "Budget Cuts": ["Budget Cuts", "Shoulder Season", "Greg's Team"],
+    "Short Shorts": ["Short Shorts"],
 }
 
 # House teams that have since disbanded. They appear only on past shows, which

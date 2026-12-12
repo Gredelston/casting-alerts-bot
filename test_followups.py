@@ -20,7 +20,7 @@ def _make_show(**kwargs) -> models.Show:
         teams=["Team Apple", "Team Banana"],
         theme="",
         host_cc_contact="Cody",
-        guest_cc_contact="Steve",
+        guest_cc_contact="Chris",
     )
     defaults.update(kwargs)
     return models.Show(**defaults)
@@ -34,7 +34,7 @@ class TestFindDueFollowups(unittest.TestCase):
             [(r.kind, r.contact) for r in reminders],
             [
                 (models.FollowUpKind.HOST, "Cody"),
-                (models.FollowUpKind.GUEST_TEAMS, "Steve"),
+                (models.FollowUpKind.GUEST_TEAMS, "Chris"),
             ],
         )
 
@@ -180,7 +180,7 @@ class TestFollowupFormatting(unittest.TestCase):
         reminder = models.FollowUpReminder(
             show=_make_show(venue=models.Venue.THE_END),
             kind=models.FollowUpKind.GUEST_TEAMS,
-            contact="Steve",
+            contact="Chris",
         )
         result = models.format_followup_reminder(reminder, "<@U456>")
         self.assertIn("<@U456>", result)
@@ -198,7 +198,7 @@ class TestFollowupFormatting(unittest.TestCase):
         reminder = models.FollowUpReminder(
             show=_make_show(venue=models.Venue.LOUISVILLE_UNDERGROUND),
             kind=models.FollowUpKind.GUEST_TEAMS,
-            contact="Steve",
+            contact="Chris",
         )
         result = models.format_followup_reminder(reminder, "<@U456>")
         self.assertIn("Improvarama", result)
@@ -212,7 +212,7 @@ class TestFollowupFormatting(unittest.TestCase):
                 teams=["Hot Plunge", "Life's a Bit", "Basement Doctors"],
             ),
             kind=models.FollowUpKind.GUEST_TEAMS,
-            contact="Steve",
+            contact="Chris",
         )
         result = models.format_followup_reminder(reminder, "<@U456>")
         self.assertIn("guest teams (Life's a Bit, Basement Doctors)", result)
@@ -226,7 +226,7 @@ class TestDispatchFollowups(unittest.TestCase):
             show=self.show, kind=models.FollowUpKind.HOST, contact="Cody"
         )
         self.guest_reminder = models.FollowUpReminder(
-            show=self.show, kind=models.FollowUpKind.GUEST_TEAMS, contact="Steve"
+            show=self.show, kind=models.FollowUpKind.GUEST_TEAMS, contact="Chris"
         )
         self.slack_client = MagicMock()
         self.slack_client.get_channel_id_by_name.return_value = "C123"
@@ -335,9 +335,14 @@ class TestDispatchFollowups(unittest.TestCase):
 
     def test_short_contact_name_maps_to_full_slack_name(self):
         self.slack_client.fetch_channel_messages.return_value = []
-        logic.dispatch_followups([self.host_reminder], self.slack_client)
-        self.slack_client.get_user_id_by_name.assert_called_once_with(
+        logic.dispatch_followups(
+            [self.host_reminder, self.guest_reminder], self.slack_client
+        )
+        self.slack_client.get_user_id_by_name.assert_any_call(
             "Cody Esser", allow_none=True
+        )
+        self.slack_client.get_user_id_by_name.assert_any_call(
+            "Chris Anderson", allow_none=True
         )
 
 
@@ -588,14 +593,14 @@ class TestParseShowsNewColumns(unittest.TestCase):
                 "A\nB",
                 "Pirates",
                 "Cody",
-                "Steve",
+                "Chris",
             ],
         ]
         shows = spreadsheet.parse_shows(rows)
         self.assertEqual(len(shows), 1)
         self.assertEqual(shows[0].theme, "Pirates")
         self.assertEqual(shows[0].host_cc_contact, "Cody")
-        self.assertEqual(shows[0].guest_cc_contact, "Steve")
+        self.assertEqual(shows[0].guest_cc_contact, "Chris")
 
 
 if __name__ == "__main__":
